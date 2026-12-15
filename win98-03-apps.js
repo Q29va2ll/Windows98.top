@@ -224020,8 +224020,22 @@ function openRegFile(name, content){
   row.style.cssText = 'display:flex;justify-content:flex-end;gap:6px;margin-top:auto;';
   row.appendChild(button('是', function(){
     if(!requireAdmin('导入注册表项')) return;
-    __log('系统', '导入注册表项 ' + keys.length + ' 个');
-    msgBox('注册表编辑器', '已成功导入 ' + keys.length + ' 个注册表项。', 'info');
+    var store = {};
+    try { store = JSON.parse(localStorage.getItem('w98.registry') || '{}'); } catch(e){ store = {}; }
+    var current = '', count = 0;
+    String(content || '').replace(/\r\n?/g, '\n').split('\n').forEach(function(line){
+      var km = line.match(/^\s*\[([^\]]+)\]\s*$/);
+      if(km){ current = km[1]; count++; return; }
+      var vm = line.match(/^\s*(@|"[^"]*"|[^=]+?)\s*=\s*(.*)$/);
+      if(vm && current){
+        var vn = vm[1] === '@' ? '(默认)' : vm[1].replace(/^"|"$/g, '');
+        var vv = vm[2].replace(/^"|"$/g, '').replace(/\\\\/g, '\\');
+        store[(current + '\\' + vn).toLowerCase()] = vv;
+      }
+    });
+    try { localStorage.setItem('w98.registry', JSON.stringify(store)); } catch(e){}
+    __log('系统', '导入注册表项 ' + (count || keys.length) + ' 个');
+    msgBox('注册表编辑器', '已成功导入 ' + (count || keys.length) + ' 个注册表项。', 'info');
     closeWindow(rec);
   }, 76));
   row.appendChild(button('否', function(){ closeWindow(rec); }, 76));
