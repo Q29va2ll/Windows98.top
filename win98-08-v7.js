@@ -491,7 +491,10 @@ function v7EvalVbs(expr, vars, ctx){
   for(var i = 0; i < s.length; i++){
     var ch = s[i];
     if(ch === '"'){ inStr = !inStr; out += ch; continue; }
-    if(inStr){ out += ch; continue; }
+    if(inStr){
+      if(ch === '\\'){ out += '\\\\'; continue; }
+      out += ch; continue;
+    }
     var two = s.substr(i, 2);
     if(two === '<>'){ out += '!='; i++; continue; }
     if(two === '>=' || two === '<='){ out += two; i++; continue; }
@@ -534,15 +537,99 @@ function v7SplitArgs(s){
 }
 
 function v7MakeFsProxy(consoleOut){
+  function normPath(p){ return String(p == null ? '' : p).replace(/\\\\/g, '\\'); }
+  function nodeOf(p){ return getNode(normPath(p)); }
+  function parentOf(p){ return getNode(window.__fs.parentOf(normPath(p))); }
+  function writeAll(p, content){
+    p = normPath(p);
+    var parts = String(p).split('\\'), nm = parts.pop(), par = getNode(parts.join('\\'));
+    if(!par) return false;
+    var exist = null;
+    (par.children || []).forEach(function(c){ if(String(c.name).toLowerCase() === nm.toLowerCase()) exist = c; });
+    if(exist){ exist.content = String(content); exist.size = (String(content).length + 1023) + ' B'; }
+    else par.children.push(F(nm, ((String(content).length + 1023) / 1024).toFixed(1) + ' KB', String(content)));
+    if(window.__snapFS) window.__snapFS();
+    if(window.deskRefresh) window.deskRefresh();
+    return true;
+  }
+  function readAll(p){ var n=nodeOf(p); return n && n.content != null ? String(n.content) : ''; }
+  function fileObj(p){
+    var n=nodeOf(p);
+    if(!n || n.type === 'dir') return null;
+    var o = {
+      Name: n.name, Path: String(p), Size: n.content != null ? String(n.content).length : (parseInt(n.size,10) || 0),
+      Type: (String(n.name).match(/\.([^.]+)$/) || ['','文件'])[1] + ' 文件',
+      DateCreated: n.date || '98-06-25 10:00:00', DateLastModified: n.date || '98-06-25 10:00:00',
+      Delete: function(){ var par=parentOf(p); if(par) par.children=par.children.filter(function(c){return c!==n;}); if(window.__snapFS) window.__snapFS(); },
+      Copy: function(dst){ writeAll(dst, readAll(p)); },
+      Move: function(dst){ writeAll(dst, readAll(p)); o.Delete(); },
+      OpenAsTextStream: function(){ return textStream(p, 1, false); }
+    };
+    return o;
+  }
+  function collection(nodes, maker){
+    return {
+      Count: nodes.length,
+      Item: function(i){ return maker(nodes[(Number(i) || 1) - 1]); },
+      __enum: nodes
+    };
+  }
+  function folderObj(p){
+    var n=nodeOf(p);
+    if(!n || n.type !== 'dir') return null;
+    var files = (n.children || []).filter(function(c){ return c.type !== 'dir'; });
+    var subs = (n.children || []).filter(function(c){ return c.type === 'dir'; });
+    return {
+      Name: n.name, Path: String(p),
+      Files: collection(files, function(c){ return c ? fileObj(String(p).replace(/\\$/, '') + '\\' + c.name) : null; }),
+      SubFolders: collection(subs, function(c){ return c ? folderObj(String(p).replace(/\\$/, '') + '\\' + c.name) : null; }),
+      CreateTextFile: function(name, overwrite){ return textStream(String(p).replace(/\\$/, '') + '\\' + name, 2, overwrite !== false); },
+      Delete: function(){ var par=parentOf(p); if(par) par.children=par.children.filter(function(c){return c!==n;}); if(window.__snapFS) window.__snapFS(); }
+    };
+  }
+  function textStream(p, mode, create){
+    var buf = [], pos = 0, content = readAll(p);
+    if(mode === 2 || mode === 8){ buf = []; }
+    var obj = {
+      ReadAll: function(){ var s = content; pos = s.length; return s; },
+      ReadLine: function(){ if(pos >= content.length) return ''; var i = content.indexOf('\n', pos); if(i < 0) i = content.length; var s = content.slice(pos, i).replace(/\r$/, ''); pos = i + 1; return s; },
+      Read: function(n){ var s = content.substr(pos, Number(n) || 0); pos += s.length; return s; },
+      AtEndOfStream: function(){ return pos >= content.length; },
+      Write: function(t){ buf.push(String(t)); },
+      WriteLine: function(t){ buf.push(String(t == null ? '' : t)); },
+      WriteBlankLines: function(n){ for(var i=0;i<(Number(n)||1);i++) buf.push(''); },
+      Close: function(){
+        if(mode === 2 || mode === 8){
+          var out = buf.join('\r\n');
+          if(!create && !nodeOf(p)) return;
+          writeAll(p, out);
+          content = out;
+        }
+      }
+    };
+    return obj;
+  }
   var fso = {
-    FileExists: function(p){
-      var n = getNode(String(p)); return !!(n && n.type !== 'dir');
-    },
-    FolderExists: function(p){ var n = getNode(String(p)); return !!(n && n.type === 'dir'); },
+    FileExists: function(p){ var n=nodeOf(p); return !!(n && n.type !== 'dir'); },
+    FolderExists: function(p){ var n=nodeOf(p); return !!(n && n.type === 'dir'); },
+    DriveExists: function(p){ return !!(getNode(String(p).replace(/:.*$/, ':') )); },
+    GetDrive: function(p){ return { DriveLetter: String(p).charAt(0), Path: String(p).charAt(0) + ':\\', FileSystem: 'FAT32', IsReady: true, FreeSpace: 512*1024*1024, TotalSize: 2*1024*1024*1024 }; },
+    GetFile: function(p){ return fileObj(p); },
+    GetFolder: function(p){ return folderObj(p); },
+    GetParentFolderName: function(p){ var a = String(p).split('\\'); a.pop(); return a.join('\\'); },
+    GetFileName: function(p){ var a = String(p).split('\\'); return a[a.length - 1]; },
+    GetBaseName: function(p){ var a = String(p).split('\\'); return a[a.length - 1].replace(/\.[^.]+$/, ''); },
+    GetExtensionName: function(p){ var m = String(p).match(/\.([^.\\]+)$/); return m ? m[1] : ''; },
+    BuildPath: function(a, b){ return String(a).replace(/\\$/, '') + '\\' + b; },
     DeleteFile: function(p){
-      var n = getNode(String(p));
-      if(!n) return;
-      var par = getNode(window.__fs.parentOf(String(p)));
+      var n = nodeOf(p); if(!n) return;
+      var par = parentOf(p);
+      if(par) par.children = par.children.filter(function(c){ return c !== n; });
+      if(window.__snapFS) window.__snapFS();
+    },
+    DeleteFolder: function(p){
+      var n = nodeOf(p); if(!n) return;
+      var par = parentOf(p);
       if(par) par.children = par.children.filter(function(c){ return c !== n; });
       if(window.__snapFS) window.__snapFS();
     },
@@ -551,47 +638,112 @@ function v7MakeFsProxy(consoleOut){
       var nm = parts.pop(), par = getNode(parts.join('\\'));
       if(par && !getNode(String(p))) par.children.push(D(nm, [], 'folder'));
       if(window.__snapFS) window.__snapFS();
-      return { Path: p };
+      return folderObj(p);
     },
-    CreateTextFile: function(p){
-      var buf = [];
-      var obj = {
-        Write: function(t){ buf.push(String(t)); },
-        WriteLine: function(t){ buf.push(String(t === undefined ? '' : t)); },
-        WriteBlankLines: function(n){ for(var i = 0; i < (n || 1); i++) buf.push(''); },
-        Close: function(){
-          var parts = String(p).split('\\'), nm = parts.pop(), par = getNode(parts.join('\\'));
-          if(!par) return;
-          var content = buf.join('\r\n');
-          var exist = null;
-          par.children.forEach(function(c){ if(c.name.toLowerCase() === nm.toLowerCase()) exist = c; });
-          if(exist) exist.content = content;
-          else par.children.push(F(nm, '1 KB', content));
-          if(window.__snapFS) window.__snapFS();
-          if(window.deskRefresh) window.deskRefresh();
-        }
-      };
-      return obj;
-    },
+    CreateTextFile: function(p, overwrite){ return textStream(p, 2, overwrite !== false); },
+    OpenTextFile: function(p, iomode, create){ return textStream(p, Number(iomode) || 1, !!create); },
+    CopyFile: function(src, dst, overwrite){ if(!overwrite && nodeOf(dst)) return; writeAll(dst, readAll(src)); },
+    MoveFile: function(src, dst){ writeAll(dst, readAll(src)); fso.DeleteFile(src); },
+    CopyFolder: function(){},
     GetSpecialFolder: function(n){ return { Path: n === 0 ? 'C:\\WINDOWS' : (n === 1 ? 'C:\\WINDOWS\\SYSTEM' : 'C:\\WINDOWS\\Desktop') }; },
-    GetParentFolderName: function(p){ var a = String(p).split('\\'); a.pop(); return a.join('\\'); },
-    GetFileName: function(p){ var a = String(p).split('\\'); return a[a.length - 1]; },
-    GetBaseName: function(p){ var a = String(p).split('\\'); return a[a.length - 1].replace(/\.[^.]+$/, ''); },
-    GetExtensionName: function(p){ var m = String(p).match(/\.([^.\\]+)$/); return m ? m[1] : ''; },
-    BuildPath: function(a, b){ return String(a).replace(/\\$/, '') + '\\' + b; }
+    Drives: null
   };
+  fso.Drives = { Count: 4, Item: function(i){ var l=['C','D','E','F'][(Number(i)||1)-1]||'C'; return fso.GetDrive(l+':'); } };
   return fso;
 }
 
 function v7MakeShell(consoleOut, appWindow){
+  function regLoad(){
+    try{ return JSON.parse(localStorage.getItem('w98.registry') || '{}'); }catch(e){ return {}; }
+  }
+  function regSave(o){ try{ localStorage.setItem('w98.registry', JSON.stringify(o)); }catch(e){} }
+  function vbsPath(p){
+    p = String(p || '').replace(/^"|"$/g, '');
+    p = p.replace(/\\\\/g, '\\');
+    if(/^[A-Za-z]:\\/.test(p)) return p;
+    return 'C:\\' + p.replace(/^\\/, '');
+  }
+  function run(cmd){
+    cmd = String(cmd == null ? '' : cmd).trim();
+    if(!cmd){ return 1; }
+    var low = cmd.toLowerCase();
+    var m;
+    try{
+      /* 内部命令宿主：cscript/wscript 直接执行脚本 */
+      m = cmd.match(/^(?:cscript|wscript)(?:\.exe)?(?:\s+\/\/\w+)*\s+(.+)$/i);
+      if(m){
+        var sp = vbsPath(m[1]);
+        var sn = getNode(sp);
+        if(sn && sn.type !== 'dir'){
+          if(window.VK) window.VK.syscall('process.exec', { path: sp, from: 'WScript.Shell.Run' });
+          openFileNode(sn, sp);
+          consoleOut('[内核] 已创建脚本进程 ' + sp);
+          return 0;
+        }
+        consoleOut('找不到脚本文件：' + sp);
+        return 1;
+      }
+      /* 启动虚拟程序 */
+      var map = [
+        [/^(notepad|记事本)(?:\s+(.+))?$/i, function(x){ var p=x[2]?vbsPath(x[2]):''; var n=p?getNode(p):null; openNotepad(p?p.split('\\').pop():'无标题', n&&n.content||'', p||null); }],
+        [/^(calc|计算器)$/i, function(){ openCalc(); }],
+        [/^(mspaint|paint|画图)$/i, function(){ openPaintWith(''); }],
+        [/^(explorer|资源管理器)(?:\s+(.+))?$/i, function(x){ openExplorer(x[2]?vbsPath(x[2]):'C:\\'); }],
+        [/^(iexplore|ie|internet explorer)(?:\s+(.+))?$/i, function(x){ openIE(x[2]||'http://www.microsoft.com/'); }],
+        [/^(control|控制面板)$/i, function(){ openControlPanel(); }],
+        [/^(taskmgr|任务管理器)$/i, function(){ if(typeof openTaskManager==='function') openTaskManager(); else msgBox('任务管理器','任务管理器不可用。','warn'); }],
+        [/^(regedit|注册表编辑器)$/i, function(){ if(typeof openRegedit==='function') openRegedit(); else msgBox('注册表','注册表编辑器不可用。','warn'); }],
+        [/^(command|cmd)(?:\.com|\.exe)?$/i, function(){ openDOS(); }],
+        [/^(winmine|扫雷)$/i, function(){ window.__launch && window.__launch('winmine'); }],
+        [/^(sol|纸牌)$/i, function(){ window.__launch && window.__launch('sol'); }],
+        [/^(start)\s+(.+)$/i, function(x){ var p=vbsPath(x[2]); var n=getNode(p); if(n) openFileNode(n,p); else consoleOut('找不到：'+p); }]
+      ];
+      for(var i=0;i<map.length;i++){
+        m = cmd.match(map[i][0]);
+        if(m){ map[i][1](m); consoleOut('[内核] 已执行：' + cmd); return 0; }
+      }
+      /* 直接运行虚拟文件 */
+      var p = vbsPath(cmd.replace(/^start\s+/i, ''));
+      var n = getNode(p);
+      if(n && n.type !== 'dir'){
+        if(window.VK) window.VK.syscall('process.exec', { path: p, from: 'WScript.Shell.Run' });
+        openFileNode(n, p);
+        consoleOut('[内核] 已启动：' + p);
+        return 0;
+      }
+      /* echo 重定向写文件 */
+      m = cmd.match(/^echo\s+(.*?)(?:\s*>\s*(.+))?$/i);
+      if(m){
+        if(m[2]){
+          var target = vbsPath(m[2]);
+          var fso = v7MakeFsProxy(consoleOut);
+          var ts = fso.CreateTextFile(target, true);
+          ts.WriteLine(m[1]); ts.Close();
+          consoleOut('[内核] 写入 ' + target);
+        } else consoleOut(m[1]);
+        return 0;
+      }
+      consoleOut('[内核] 命令已交给外壳：' + cmd);
+      if(window.VK) window.VK.syscall('process.exec', { path: cmd, from: 'WScript.Shell.Run' });
+      return 0;
+    }catch(e){
+      consoleOut('运行错误：' + e.message);
+      return 1;
+    }
+  }
   return {
-    Run: function(cmd){ consoleOut('（模拟执行）' + cmd); return 0; },
-    Popup: function(text, sec, title){ consoleOut('[' + (title || 'WScript.Shell') + '] ' + text); return 1; },
-    RegWrite: function(p, v){ return 0; },
-    RegRead: function(p){ return ''; },
-    RegDelete: function(p){ return 0; },
-    ExpandEnvironmentStrings: function(s){ return String(s).replace(/%WINDIR%/gi, 'C:\\WINDOWS').replace(/%TEMP%/gi, 'C:\\WINDOWS\\TEMP'); },
-    SpecialFolders: { item: function(){ return 'C:\\WINDOWS\\Desktop'; } }
+    Run: function(cmd, style, wait){ return run(cmd); },
+    Exec: function(cmd){ return run(cmd); },
+    Popup: function(text, sec, title){
+      msgBox(title || 'Windows Script Host', String(text), ((Number(sec) || 0) & 48) ? 'warn' : 'info');
+      return 1;
+    },
+    RegWrite: function(p, v, type){ var o=regLoad(); o[String(p).toLowerCase()] = String(v); regSave(o); return 0; },
+    RegRead: function(p){ var o=regLoad(); return o[String(p).toLowerCase()] || ''; },
+    RegDelete: function(p){ var o=regLoad(); delete o[String(p).toLowerCase()]; regSave(o); return 0; },
+    ExpandEnvironmentStrings: function(s){ return String(s).replace(/%WINDIR%/gi, 'C:\\WINDOWS').replace(/%TEMP%/gi, 'C:\\WINDOWS\\TEMP').replace(/%USERPROFILE%/gi, 'C:\\WINDOWS\\Desktop'); },
+    SpecialFolders: { item: function(n){ return /desktop/i.test(String(n)) ? 'C:\\WINDOWS\\Desktop' : 'C:\\WINDOWS'; } },
+    CurrentDirectory: 'C:\\'
   };
 }
 
@@ -637,6 +789,55 @@ function v7RunVbs(name, content){
     return {};
   };
   vars.wscript = { Echo: function(){}, Sleep: function(){}, Quit: function(){} };
+
+  /* ---- VBScript 过程：Sub / Function ---- */
+  var procs = Object.create(null), procAt = Object.create(null), procsReady = false;
+  function scanProcs(){
+    var i = 0;
+    while(i < lines.length){
+      var t = v7StripComment(lines[i]).trim();
+      var m = t.match(/^(function|sub)\s+([A-Za-z_]\w*)\s*(?:\((.*?)\))?\s*$/i);
+      if(m){
+        var endRe = new RegExp('^end\\s+' + m[1] + '\\b', 'i');
+        var j = i + 1;
+        while(j < lines.length && !endRe.test(v7StripComment(lines[j]).trim())) j++;
+        var params = (m[3] || '').split(',').map(function(x){ return x.trim().split(/\s*\(/)[0]; }).filter(Boolean);
+        var fr = { name: m[2], lname: m[2].toLowerCase(), kind: m[1].toLowerCase(), params: params, start: i + 1, end: j };
+        procs[fr.lname] = fr;
+        procAt[i] = fr;
+        vars[fr.lname] = (function(f){
+          return function(){
+            return callProc(f.lname, Array.prototype.slice.call(arguments));
+          };
+        })(fr);
+        i = j + 1;
+      } else i++;
+    }
+  }
+  function callProc(lname, argVals){
+    var fr = procs[String(lname).toLowerCase()];
+    if(!fr) return '';
+    var saved = {}, savedPc = pc, savedStack = stack;
+    Object.keys(vars).forEach(function(k){ saved[k] = vars[k]; });
+    fr.params.forEach(function(p, idx){ vars[p.toLowerCase()] = argVals[idx] === undefined ? '' : argVals[idx]; });
+    pc = fr.start; stack = [];
+    var guard = 0;
+    try {
+      while(pc < fr.end && guard++ < 20000){
+        var r = execLine(v7StripComment(lines[pc]));
+        if(r === 'jump') continue;
+        if(r === 'pause' || r === 'stop') break;
+        if(r === 'return') break;
+        pc++;
+      }
+      var ret = vars[fr.lname];
+      return ret === undefined ? '' : ret;
+    } finally {
+      pc = savedPc; stack = savedStack;
+      Object.keys(vars).forEach(function(k){ delete vars[k]; });
+      Object.keys(saved).forEach(function(k){ vars[k] = saved[k]; });
+    }
+  }
 
   function error(msg){
     errCount++;
@@ -696,6 +897,7 @@ function v7RunVbs(name, content){
     var low = t.toLowerCase();
 
     if(/^option\s+explicit$/i.test(t) || /^randomize$/i.test(t) || /^on\s+error\s+resume\s+next$/i.test(t)) return null;
+    if(/^exit\s+(function|sub)$/i.test(t)) return 'return';
     if(/^rem\b/i.test(t)) return null;
 
     if(/^dim\s+/i.test(t) || /^private\s+/i.test(t) || /^public\s+/i.test(t)){
@@ -877,18 +1079,32 @@ function v7RunVbs(name, content){
       var ititle = ia[1] ? String(v7EvalVbs(ia[1], proxy, { error: error })) : '输入';
       var idef = ia[2] ? String(v7EvalVbs(ia[2], proxy, { error: error })) : '';
       v7InputBox(ititle, prompt, idef, function(val){
-        vars[ib[1]] = val;
+        S(ib[1], val);
         pc++;
         run();
-      }, function(){ vars[ib[1]] = ''; pc++; run(); });
+      }, function(){ S(ib[1], ''); pc++; run(); });
       return 'pause';
     }
 
     /* 普通赋值 */
     var asg = t.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/i);
     if(asg){
-      vars[asg[1]] = v7EvalVbs(asg[2], proxy, { error: error });
+      S(asg[1], v7EvalVbs(asg[2], proxy, { error: error }));
       return null;
+    }
+
+    /* 对象方法调用：支持 obj.Method arg1, arg2（VBS 常见无括号写法） */
+    var om = t.match(/^([A-Za-z_]\w*)\.([A-Za-z_]\w*)(?:\s+(.+))?$/);
+    if(om){
+      var obj = V(om[1]);
+      if(obj && typeof obj[om[2]] === 'function'){
+        var av = [];
+        if(om[3]){
+          av = v7SplitArgs(om[3]).map(function(a){ return v7EvalVbs(a, proxy, { error: error }); });
+        }
+        obj[om[2]].apply(obj, av);
+        return null;
+      }
     }
 
     /* 对象方法调用（忽略返回值） */
@@ -898,14 +1114,26 @@ function v7RunVbs(name, content){
       return null;
     }
 
+    /* 调用 Sub / Function：Call Foo 1,2 / Foo 1,2 / Foo(1,2) */
+    var pm = t.match(/^(?:call\s+)?([A-Za-z_]\w*)\s*(.*)$/i);
+    if(pm && procs[pm[1].toLowerCase()] && pm[2].charAt(0) !== '='){
+      var rest = pm[2].trim();
+      if(rest.charAt(0) === '(' && rest.charAt(rest.length - 1) === ')') rest = rest.slice(1, -1);
+      var pav = rest ? v7SplitArgs(rest).map(function(a){ return v7EvalVbs(a, proxy, { error: error }); }) : [];
+      callProc(pm[1], pav);
+      return null;
+    }
+
     put('（未识别的语句）' + t);
     return null;
   }
 
   function run(){
     if(stopped) return;
+    if(!procsReady){ scanProcs(); procsReady = true; }
     var guard = 0;
     while(pc < lines.length){
+      if(procAt[pc]){ pc = procAt[pc].end + 1; continue; }
       if(++guard > 100000){ put('脚本执行步数过多，已中止。'); stopped = true; break; }
       steps++;
       var raw = lines[pc];
@@ -992,7 +1220,7 @@ var V8_EXT = {
   vbs:{i:'sysinfo',k:'script'}, js:{i:'api',k:'script'}, wsf:{i:'sysinfo',k:'script'}, hta:{i:'ie',k:'script'},
   reg:{i:'regedit',k:'reg'}, url:{i:'ie',k:'url'}, html:{i:'ie',k:'web'}, htm:{i:'ie',k:'web'},
   mht:{i:'ie',k:'web'}, xml:{i:'api',k:'code'}, css:{i:'api',k:'code'}, asp:{i:'api',k:'code'}, php:{i:'api',k:'code'},
-  cpp:{i:'api',k:'code'}, c:{i:'api',k:'code'}, h:{i:'api',k:'code'}, hpp:{i:'api',k:'code'}, py:{i:'api',k:'code'},
+  cpp:{i:'api',k:'code'}, c:{i:'api',k:'code'}, h:{i:'api',k:'code'}, hpp:{i:'api',k:'code'}, py:{i:'api',k:'script'},
   java:{i:'api',k:'code'}, pas:{i:'api',k:'code'}, asm:{i:'api',k:'code'}, bas:{i:'api',k:'code'}, json:{i:'api',k:'code'},
   sql:{i:'api',k:'code'}, vbp:{i:'api',k:'code'}, mak:{i:'api',k:'code'}, rc:{i:'api',k:'code'},
   csv:{i:'doc',k:'sheet'}, xls:{i:'doc',k:'sheet'}, wk1:{i:'doc',k:'sheet'}, wq1:{i:'doc',k:'sheet'},
@@ -1300,6 +1528,10 @@ function v8OpenPath(path, fallbackNode){
       return openRun(name.replace(/\.[^.]+$/, ''), true);
     case 'script':
       if(ext === 'bat' || ext === 'cmd') return openScriptHost(name, content, 'cmd');
+      if(ext === 'vbs' || ext === 'vbe') return openScriptHost(name, content, 'vbs');
+      if(ext === 'js' || ext === 'jse') return openScriptHost(name, content, 'js');
+      if(ext === 'wsf' || ext === 'wsh') return openScriptHost(name, content, 'wsf');
+      if(ext === 'py') return openScriptHost(name, content, 'py');
       if(ext === 'hta') return openIE('file:///' + path);
       return openScriptHost(name, content, 'wsh');
     case 'reg': return openRegFile(name, content);
@@ -1349,10 +1581,13 @@ var V8_OLD_HOST = openScriptHost;
 function v8CmdFs(name, content, kind){
   var cwd = 'C:\\WINDOWS';
   var env = { PATH:'C:\\WINDOWS;C:\\WINDOWS\\COMMAND', PROMPT:'$P$G', COMSPEC:'C:\\WINDOWS\\COMMAND.COM', TEMP:'C:\\WINDOWS\\TEMP', WINDIR:'C:\\WINDOWS' };
-  var rec, out, inp, lineEl, history = [], hi = 0, batch = null;
+  var rec, out, inp, lineEl, history = [], hi = 0, batch = null, CAPTURE = null;
 
   function win(){ return rec; }
-  function put(t){ var d = document.createElement('div'); d.textContent = t; out.appendChild(d); out.scrollTop = out.scrollHeight; }
+  function put(t){
+    if(CAPTURE){ CAPTURE.push(String(t == null ? '' : t)); return; }
+    var d = document.createElement('div'); d.textContent = t; out.appendChild(d); out.scrollTop = out.scrollHeight;
+  }
   function promptText(){ return cwd + '>'; }
   function newLine(){
     lineEl = document.createElement('div');
@@ -1474,9 +1709,23 @@ function v8CmdFs(name, content, kind){
     whoami: function(){ put('WIN98\\' + (window.currentUser || 'USER')); }
   };
 
-  function runLine(raw){
-    var line = parseVars(String(raw || '').trim());
-    if(!line){ newLine(); return; }
+  function writeRedirect(target, text, append){
+    var p = resolveP(target.replace(/^"|"$/g, ''));
+    var par = getNode(p.slice(0, p.lastIndexOf('\\')));
+    var nm = p.split('\\').pop();
+    if(!par || par.type !== 'dir'){ err('找不到路径 - ' + p); return; }
+    par.children = par.children || [];
+    var ex = par.children.filter(function(c){ return c.name.toLowerCase() === nm.toLowerCase(); })[0];
+    if(ex && ex.type === 'dir'){ err('不能写入目录 - ' + p); return; }
+    if(append && ex) ex.content = String(ex.content || '') + text;
+    else if(ex){ ex.content = text; ex.size = Math.max(1, Math.ceil(text.length / 1024)) + ' KB'; }
+    else par.children.push(F(nm, Math.max(1, Math.ceil(text.length / 1024)) + ' KB', text));
+    if(ex && !append) ex.size = Math.max(1, Math.ceil(text.length / 1024)) + ' KB';
+    if(window.__snapFS) setTimeout(window.__snapFS, 300);
+    setTimeout(deskRefresh, 80);
+  }
+
+  function execLine(line){
     var parts = line.match(/"[^"]*"|\S+/g) || [];
     var cmd = parts[0].toLowerCase().replace(/\.(com|exe|bat)$/, '');
     var args = parts.slice(1).map(function(s){ return s.replace(/^"|"$/g, ''); });
@@ -1484,6 +1733,21 @@ function v8CmdFs(name, content, kind){
       if(cmds[cmd]) cmds[cmd](args);
       else err('错误的命令或文件名 - ' + parts[0]);
     } catch(ex){ err('命令执行出错：' + ex.message); }
+  }
+
+  function runLine(raw){
+    var line = parseVars(String(raw || '').trim());
+    if(!line){ newLine(); return; }
+    /* COMMAND.COM 的输出重定向：> 覆盖，>> 追加 */
+    var rm = line.match(/^(.*?)\s*(>>|>)\s*("[^"]*"|\S+)\s*$/);
+    if(rm && rm[1] && !/^echo\s+(on|off)$/i.test(rm[1])){
+      var cap = [];
+      CAPTURE = cap;
+      try { execLine(rm[1]); } finally { CAPTURE = null; }
+      writeRedirect(rm[3], cap.join('\r\n') + '\r\n', rm[2] === '>>');
+    } else {
+      execLine(line);
+    }
     newLine();
   }
 
@@ -1501,6 +1765,14 @@ function v8CmdFs(name, content, kind){
       if(/^goto\s+/i.test(t)){ var lb = t.split(/\s+/)[1].toLowerCase(); if(labels[lb] != null){ i = labels[lb]; } return step(); }
       if(/^pause$/i.test(t)){ put('请按任意键继续. . .'); newLine(); return; }
       if(echoOn) put(cwd + '>' + t);
+      var rm = t.match(/^(.*?)\s*(>>|>)\s*("[^"]*"|\S+)\s*$/);
+      if(rm && rm[1] && !/^echo\s+(on|off)$/i.test(rm[1])){
+        var cap = [];
+        CAPTURE = cap;
+        try { execLine(rm[1]); } finally { CAPTURE = null; }
+        writeRedirect(rm[3], cap.join('\r\n') + '\r\n', rm[2] === '>>');
+        return setTimeout(step, 120);
+      }
       var cmd = t.split(/\s+/)[0].toLowerCase().replace(/\.(com|exe|bat)$/, '');
       var args = (t.slice(t.indexOf(cmd) + cmd.length).match(/"[^"]*"|\S+/g) || []).map(function(s){ return s.replace(/^"|"$/g, ''); });
       if(cmd === 'if'){
@@ -1541,6 +1813,10 @@ function v8CmdFs(name, content, kind){
 }
 function openScriptHost(name, content, kind){
   if(kind === 'cmd') return v8CmdFs(name, content, kind);
+  if(kind === 'vbs' || kind === 'vbe') return v7RunVbs(name, content);
+  if(kind === 'js' && window.__runJsScript) return window.__runJsScript(name, content);
+  if(kind === 'wsf' && window.__runWsfScript) return window.__runWsfScript(name, content);
+  if(kind === 'py' && window.__runPyScript) return window.__runPyScript(name, content);
   return V8_OLD_HOST(name, content, kind);
 }
 
@@ -3448,7 +3724,11 @@ window.__v11Fix = function(){ try{ v11FixNodes(getNode('C:\\')); }catch(e){} };
         case 'script':
           var e=nodeExt(node||{name:name});
           if(e==='bat'||e==='cmd') return openScriptHost(name,content,'cmd');
-          if(e==='vbs'||e==='vbe'||e==='wsf'||e==='wsh'||e==='js'||e==='jse') return openScriptHost(name,content,'wsh');
+          if(e==='vbs'||e==='vbe') return openScriptHost(name,content,'vbs');
+          if(e==='js'||e==='jse') return openScriptHost(name,content,'js');
+          if(e==='wsf'||e==='wsh') return openScriptHost(name,content,'wsf');
+          if(e==='py') return openScriptHost(name,content,'py');
+          if(e==='hta') return openIE('file:///'+path);
           return openCodeEditor(name,content,e);
         case 'reg': return openRegFile(name,content);
         case 'archive': return v8Archive(name,content,path);
@@ -3836,6 +4116,7 @@ window.__v11Fix = function(){ try{ v11FixNodes(getNode('C:\\')); }catch(e){} };
   }
   function v13RunJS(name,node,path){
     var code=String(node.content||'');
+    if(window.__runJsScript) return window.__runJsScript(name, code);
     var wrapped='try{'+code+'\n;parent.postMessage({v13:"log",msg:"脚本执行完成"},"*")}catch(e){parent.postMessage({v13:"err",msg:String(e)},"*")}';
     var rec=createWindow({ title:name+' - Windows Script Host', icon:'sysinfo', w:700, h:480 });
     var c=el('div','content'); c.style.cssText='background:#c0c0c0;padding:3px;display:flex;flex-direction:column;gap:3px;';
@@ -8649,6 +8930,10 @@ window.__v11Fix = function(){ try{ v11FixNodes(getNode('C:\\')); }catch(e){} };
     openFileNode = function(node, path){
       if(node && node.type !== 'dir'){
         var ext = extOf(node.name);
+        /* 可执行脚本不能被“源码编辑器”截走，否则双击只会看到代码而不会执行 */
+        if(['vbs','vbe','js','jse','wsf','wsh','bat','cmd','hta','py'].indexOf(ext) >= 0){
+          return origOpenFileNode.apply(this, arguments);
+        }
         if(ext === 'exe' && node.content && node.content.indexOf('__w98exe') >= 0) return runGeneratedExe(node, path);
         if(DEV_EXTS.indexOf(ext) >= 0){
           try{ sndOpen(); }catch(e){}
