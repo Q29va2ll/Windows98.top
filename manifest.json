@@ -4,45 +4,50 @@
   "fullCopy": "Windows98_完整版.html",
   "modules": [
     {
-      "file": "js/win98-01-core.js",
-      "bytes": 373486,
-      "lines": 7787
+      "file": "win98-01-core.js",
+      "bytes": 373533,
+      "lines": 7362
     },
     {
-      "file": "js/win98-02-shell.js",
+      "file": "win98-02-shell.js",
       "bytes": 2571489,
-      "lines": 98144
+      "lines": 98068
     },
     {
-      "file": "js/win98-03-apps.js",
-      "bytes": 7699342,
-      "lines": 224647
+      "file": "win98-03-apps.js",
+      "bytes": 7700960,
+      "lines": 204318
     },
     {
-      "file": "js/win98-04-sixth.js",
+      "file": "win98-04-sixth.js",
       "bytes": 14285188,
-      "lines": 362432
+      "lines": 324320
     },
     {
-      "file": "js/win98-05-krnl.js",
+      "file": "win98-05-krnl.js",
       "bytes": 15975243,
-      "lines": 400606
+      "lines": 362479
     },
     {
-      "file": "js/win98-06-krn2a.js",
+      "file": "win98-06-krn2a.js",
       "bytes": 17416583,
-      "lines": 500587
+      "lines": 468903
     },
     {
-      "file": "js/win98-07-krn2b.js",
+      "file": "win98-07-krn2b.js",
       "bytes": 17494353,
-      "lines": 502299
+      "lines": 470508
     },
     {
-      "file": "js/win98-08-v7.js",
-      "bytes": 692971,
-      "lines": 11317
+      "file": "win98-08-v7.js",
+      "bytes": 707351,
+      "lines": 11197
+    },
+    {
+      "file": "win98-09-runtime.js",
+      "bytes": 29600,
+      "lines": 654
     }
   ],
-  "totalBytes": 76508655
+  "totalBytes": 76554300.0
 }
