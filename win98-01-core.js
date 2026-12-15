@@ -2055,7 +2055,7 @@ function openDOS(){
   function print(s){ lines.push(s == null ? '' : String(s)); }
   function render(){
     screen.innerHTML = lines.map(function(l){ return esc(l); }).join('\n') +
-      '\n' + esc(cwd) + '><span class="caret"></span>';
+      '\n' + esc(cwd) + '>' + esc(buffer) + '<span class="caret"></span>';
     screen.scrollTop = screen.scrollHeight;
   }
   function banner(){
@@ -4295,17 +4295,17 @@ function openNotepad(title, text, path){
    ============================================================ */
 function openCalc(){
   var mode = 'std';
-  var rec = createWindow({ title: '计算器', icon: 'calc', w: 268, h: 268, resizable: false, maximizable: false });
+  var rec = createWindow({ title: '计算器', icon: 'calc', w: 272, h: 306, resizable: false, maximizable: false });
   var c = el('div', 'content');
   c.style.padding = '4px';
   rec.body.appendChild(c);
 
   var disp = el('div', 'calc-disp', '0.');
-  disp.style.cssText = 'background:#fff;border:1px solid;border-color:#808080 #fff #fff #808080;box-shadow:inset 1px 1px 0 #000;text-align:right;padding:1px 4px;font-family:"宋体";font-size:13px;margin-bottom:4px;height:20px;line-height:20px;';
+  disp.style.cssText = 'flex:0 0 22px;background:#fff;border:1px solid;border-color:#808080 #fff #fff #808080;box-shadow:inset 1px 1px 0 #000;text-align:right;padding:1px 4px;font-family:"宋体";font-size:13px;margin-bottom:4px;height:20px;line-height:20px;';
   c.appendChild(disp);
 
   var memEl = el('div', '', '');
-  memEl.style.cssText = 'height:14px;font-size:11px;color:#000080;';
+  memEl.style.cssText = 'flex:0 0 14px;height:14px;font-size:11px;color:#000080;';
   c.appendChild(memEl);
 
   var grid = el('div');
