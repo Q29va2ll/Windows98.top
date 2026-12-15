@@ -222775,16 +222775,33 @@ function sysFileContent(path){
 /* 首次开机：把校验和写进档案，作为"出厂值" */
 function seedSysChecks(){
   var checks = window.__sys.checks;
+  var ver = '2026-12-15-1';
+  if(window.__sys.checkVer !== ver){
+    /* 系统文件版本升级：重建一次出厂基线，避免旧基线把正常文件误判为损坏 */
+    SYSFILES.forEach(function(f){
+      var c = sysFileContent(f[0]);
+      if(c === null) return;
+      checks[f[0]] = sysHash(f[0] + '|' + c.length);
+    });
+    window.__sys.checkVer = ver;
+    __saveSys();
+    return;
+  }
   SYSFILES.forEach(function(f){
-    if(checks[f[0]]) return;
     var c = sysFileContent(f[0]);
-    checks[f[0]] = (c === null) ? f[2] : sysHash(f[0] + '|' + c.length);
+    if(c === null) return;                    /* 文件尚未铺好：不要写入静态默认值 */
+    var actual = sysHash(f[0] + '|' + c.length);
+    var cur = checks[f[0]];
+    /* 只在“没有基线”或“基线仍是静态默认值”时刷新，保留用户改坏后的真实差异 */
+    if(cur === undefined || cur === null || cur === f[2]) checks[f[0]] = actual;
   });
   __saveSys();
 }
 
 /* ---------- 开机校验 ---------- */
 function checkSystemFiles(silent){
+  var firstBoot = !!window.__sys.firstBoot;
+  window.__sys.firstBoot = false;
   seedSysChecks();
   var faults = [];
   SYSFILES.forEach(function(f){
@@ -222802,6 +222819,7 @@ function checkSystemFiles(silent){
   });
   window.__sys.faults = faults;
   __saveSys();
+  if(firstBoot){ window.__sys.faults = []; __saveSys(); return []; }
   if(silent) return faults;
   if(faults.length){
     __log('系统', '系统文件校验失败：' + faults.length + ' 项（' + faults.map(function(x){ return x.name; }).join('、') + '）');
@@ -224578,6 +224596,7 @@ function __v4AfterBoot(){
     ensureSysFolders();
     if(window.__replayFiles) window.__replayFiles();
     var firstRun = !window.__sys.checks || Object.keys(window.__sys.checks).length === 0;
+    window.__sys.firstBoot = firstRun;
     if(firstRun){ ensureSysTree(); seedSysChecks(); }
     createRestorePoint('开机检查点');
     var faults = checkSystemFiles(true);
