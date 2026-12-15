@@ -11,7 +11,7 @@
 
   /* ---------------- 一、VK 虚拟内核 ---------------- */
   var VK = window.VK = {
-    version: '1.0.1998',
+    version: '1.1.1998',
     bootTime: Date.now(),
     ticks: 0,
     nextPid: 100,
@@ -33,6 +33,106 @@
     callLog: []
   };
 
+  /* ---- 高级内核：中断控制器 / 调度器 / 句柄对象 / 页表 ---- */
+  VK.irq = {
+    controller: 'Intel 8259A 双片级联',
+    mask: 0xFFF8,
+    vectors: [
+      { n: 0, name: '系统时钟', handler: 'VK.Timer', count: 0 },
+      { n: 1, name: '键盘', handler: 'VK.Keyboard', count: 0 },
+      { n: 3, name: '串口 COM2', handler: 'VK.Serial2', count: 0 },
+      { n: 4, name: '串口 COM1', handler: 'VK.Serial1', count: 0 },
+      { n: 5, name: '声卡 SB16', handler: 'VK.SB16', count: 0 },
+      { n: 6, name: '软盘控制器', handler: 'VK.Floppy', count: 0 },
+      { n: 7, name: '并口 LPT1', handler: 'VK.LPT1', count: 0 },
+      { n: 8, name: 'CMOS 实时时钟', handler: 'VK.RTC', count: 0 },
+      { n: 9, name: 'NE2000 网卡', handler: 'VK.NE2000', count: 0 },
+      { n: 10, name: 'VGA 显示', handler: 'VK.VGA', count: 0 },
+      { n: 12, name: 'PS/2 鼠标', handler: 'VK.Mouse', count: 0 },
+      { n: 14, name: 'IDE 主通道', handler: 'VK.IDE', count: 0 },
+      { n: 15, name: 'IDE 从通道', handler: 'VK.IDE2', count: 0 }
+    ]
+  };
+  VK.irq.raise = function(n, source){
+    var v = null;
+    for(var i = 0; i < VK.irq.vectors.length; i++) if(VK.irq.vectors[i].n === Number(n)){ v = VK.irq.vectors[i]; break; }
+    if(!v) return false;
+    if(VK.irq.mask & (1 << v.n)){ VK.log('irq', 'IRQ' + v.n + ' 被屏蔽，挂起：' + (source || v.name)); return false; }
+    v.count++;
+    VK.syscall('irq.dispatch', { irq: v.n, handler: v.handler, source: source || v.name });
+    return true;
+  };
+  VK.irq.maskIRQ = function(n){ VK.irq.mask |= (1 << Number(n)); VK.log('irq', '屏蔽 IRQ' + n); };
+  VK.irq.unmaskIRQ = function(n){ VK.irq.mask &= ~(1 << Number(n)); VK.log('irq', '解除屏蔽 IRQ' + n); };
+
+  VK.sched = {
+    quantum: 4,
+    current: null,
+    contextSwitches: 0,
+    dispatches: 0,
+    ready: [],
+    lastSwitch: 0
+  };
+  VK.schedule = function(){
+    var cur = VK.sched.current;
+    if(cur && cur.state === 'running' && (cur.slice || 0) < VK.sched.quantum){
+      cur.slice = (cur.slice || 0) + 1;
+      return cur;
+    }
+    var best = null;
+    for(var i = 0; i < VK.processes.length; i++){
+      var p = VK.processes[i];
+      if(p.state !== 'running' && p.state !== 'ready') continue;
+      if(!best || p.priority < best.priority || (p.priority === best.priority && p.cpu < best.cpu)) best = p;
+    }
+    if(!best){ VK.sched.current = null; return null; }
+    if(VK.sched.current !== best){
+      VK.sched.contextSwitches++;
+      VK.log('sched', '上下文切换 ' + (VK.sched.current ? 'PID ' + VK.sched.current.pid : '空闲') + ' -> PID ' + best.pid);
+    }
+    VK.sched.current = best;
+    best.state = 'running';
+    best.slice = 1;
+    VK.sched.dispatches++;
+    return best;
+  };
+
+  VK.handles = [];
+  VK.nextHandle = 4;
+  VK.openObject = function(pid, type, name, extra){
+    var h = { handle: VK.nextHandle++, pid: Number(pid) || 0, type: String(type || 'object'), name: String(name || ''), opened: Date.now(), extra: extra || null };
+    VK.handles.push(h);
+    VK.syscall('object.open', { pid: h.pid, type: h.type, name: h.name });
+    return h;
+  };
+  VK.closeObject = function(handle){
+    for(var i = 0; i < VK.handles.length; i++){
+      if(VK.handles[i].handle === Number(handle)){ var h = VK.handles[i]; VK.handles.splice(i, 1); VK.syscall('object.close', { handle: h.handle }); return true; }
+    }
+    return false;
+  };
+
+  VK.pageFaults = 0;
+  VK.tlb = [];
+  VK.mapPage = function(pid, vaddr, flags){
+    var page = { pid: pid, vaddr: '0x' + (Number(vaddr) >>> 0).toString(16).toUpperCase(), flags: flags || 'R/W', dirty: false };
+    VK.mem.pages.push(page);
+    VK.mem.used += 4096;
+    return page;
+  };
+  VK.touchPage = function(pid, vaddr){
+    for(var i = 0; i < VK.mem.pages.length; i++){
+      var p = VK.mem.pages[i];
+      if(p.pid === pid && p.vaddr === vaddr){ p.dirty = true; VK.tlb.unshift({ pid: pid, vaddr: vaddr, t: Date.now() }); if(VK.tlb.length > 8) VK.tlb.pop(); return p; }
+    }
+    VK.pageFaults++;
+    VK.syscall('mem.pagefault', { pid: pid, vaddr: vaddr });
+    return VK.mapPage(pid, vaddr, 'R/W');
+  };
+
+  VK.syscallTable = Object.create(null);
+  VK.registerSyscall = function(name, fn){ VK.syscallTable[name] = fn; };
+
   VK.log = function(cat, text){
     var row = { t: Date.now(), cat: cat || 'sys', text: String(text == null ? '' : text) };
     VK.logs.push(row);
@@ -42,7 +142,7 @@
   VK.alloc = function(proc){
     var pages = Math.max(1, Math.ceil((proc.mem || 524288) / 4096));
     for(var i = 0; i < pages; i++){
-      VK.mem.pages.push({ pid: proc.pid, addr: 0x00400000 + VK.mem.pages.length * 4096 });
+      VK.mem.pages.push({ pid: proc.pid, addr: 0x00400000 + VK.mem.pages.length * 4096, vaddr: '0x' + (0x00400000 + VK.mem.pages.length * 4096).toString(16).toUpperCase(), flags: 'R/W', dirty: false });
     }
     VK.mem.used += pages * 4096;
     proc.pages = pages;
@@ -94,6 +194,10 @@
     var row = { t: Date.now(), name: name, args: args || null };
     VK.callLog.push(row);
     if(VK.callLog.length > 300) VK.callLog.shift();
+    var fn = VK.syscallTable[name];
+    if(typeof fn === 'function'){
+      try{ return fn(args); }catch(e){ VK.log('err', '系统调用 ' + name + ' 失败：' + e.message); }
+    }
     return args;
   };
   VK.snapshot = function(){
@@ -106,16 +210,20 @@
       mem: { total: VK.mem.total, used: VK.mem.used, pages: VK.mem.pages.length },
       syscounts: VK.syscounts,
       devices: VK.devices,
+      irq: { mask: VK.irq.mask, vectors: VK.irq.vectors, controller: VK.irq.controller },
+      sched: { quantum: VK.sched.quantum, current: VK.sched.current ? VK.sched.current.pid : 0, contextSwitches: VK.sched.contextSwitches, dispatches: VK.sched.dispatches },
+      handles: VK.handles.slice(-40),
+      pageFaults: VK.pageFaults,
+      tlb: VK.tlb.slice(),
       logs: VK.logs.slice(-120),
       calls: VK.callLog.slice(-120)
     };
   };
   VK.tickTimer = setInterval(function(){
     VK.ticks++;
-    for(var i = 0; i < VK.processes.length; i++){
-      var p = VK.processes[i];
-      if(p.state === 'running') p.cpu += 1;
-    }
+    var cur = VK.schedule();
+    if(cur){ cur.cpu += 1; }
+    if(VK.ticks % 10 === 0) VK.irq.raise(0, '系统时钟');
   }, 1000);
 
   /* 把每个窗口登记为进程；关闭窗口时回收进程与内存 */
@@ -132,6 +240,8 @@
             threads: 2
           }).pid;
           rec.__pid = pid;
+          var h = VK.openObject(pid, 'window', (opts && opts.title) || '窗口');
+          rec.__handle = h.handle;
           var p = VK.ps().filter(function(x){ return x.pid === pid; })[0];
           if(p) p.window = rec;
           VK.syscall('window.create', { pid: pid, title: opts && opts.title });
@@ -145,6 +255,10 @@
           if(rec && rec.__pid){
             VK.kill(rec.__pid, '窗口关闭');
             rec.__pid = null;
+          }
+          if(rec && rec.__handle){
+            VK.closeObject(rec.__handle);
+            rec.__handle = null;
           }
         }catch(e){}
         return _closeWindow.apply(this, arguments);
@@ -200,10 +314,11 @@
       return { __kind: kind };
     }
     var consoleObj = { log: put, warn: put, error: put, info: put };
+    var gui = pyGuiApi();
     try{
       VK.syscall('script.exec', { name: name, lang: 'jscript' });
-      var fn = new Function('WScript', 'ActiveXObject', 'alert', 'console', 'fso', 'shell', content);
-      fn(WScript, ActiveXObject, function(t){ msgBox('Windows Script Host', String(t), 'info'); }, consoleObj, fso, shell);
+      var fn = new Function('WScript', 'ActiveXObject', 'alert', 'console', 'fso', 'shell', 'gui', content);
+      fn(WScript, ActiveXObject, function(t){ msgBox('Windows Script Host', String(t), 'info'); }, consoleObj, fso, shell, gui);
       put('');
       put('脚本执行完毕。退出代码：' + quitCode);
       VK.log('script', 'JScript 执行完毕 ' + name);
@@ -512,16 +627,115 @@
     }
   }
 
+  /* Python GUI：用真实 Win98 窗口承载控件，而不是只打印文字 */
+  function pyGuiApi(){
+    var opened = [];
+    function add(rec){ opened.push(rec); return rec; }
+    function win(title, w, h){
+      var rec = add(createWindow({ title: String(title || 'Python GUI'), icon: 'api', w: Number(w) || 360, h: Number(h) || 240 }));
+      var area = el('div', 'content');
+      area.style.cssText = 'position:relative;background:#c0c0c0;padding:0;overflow:auto;';
+      rec.body.appendChild(area);
+      function place(node, x, y, width, height){
+        node.style.position = 'absolute';
+        node.style.left = (Number(x) || 0) + 'px';
+        node.style.top = (Number(y) || 0) + 'px';
+        if(width) node.style.width = (typeof width === 'number' ? width + 'px' : width);
+        if(height) node.style.height = (typeof height === 'number' ? height + 'px' : height);
+        area.appendChild(node);
+        return node;
+      }
+      var api = {
+        __rec: rec,
+        title: String(title || 'Python GUI'),
+        label: function(text, x, y, width){
+          var n = el('div', '', String(text == null ? '' : text));
+          n.style.cssText = 'font:12px "MS Sans Serif",Tahoma,"宋体",sans-serif;white-space:pre-wrap;';
+          place(n, x, y, width);
+          return n;
+        },
+        button: function(text, x, y, cb, width){
+          var b = button(String(text == null ? '确定' : text), function(){
+            try{ if(typeof cb === 'function') cb(); else if(typeof cb === 'string' && typeof window[cb] === 'function') window[cb](); }
+            catch(e){ msgBox('Python GUI', '回调错误：' + (e && e.message ? e.message : e), 'error'); }
+          }, Number(width) || 80);
+          place(b, x, y, Number(width) || 80, 24);
+          return b;
+        },
+        entry: function(x, y, width){
+          var inp = document.createElement('input');
+          inp.className = 'fld';
+          inp.style.cssText = 'height:22px;font-size:12px;';
+          place(inp, x, y, Number(width) || 180, 22);
+          return {
+            __input: inp,
+            get: function(){ return inp.value; },
+            set: function(v){ inp.value = String(v == null ? '' : v); return inp.value; },
+            value: function(){ return inp.value; },
+            focus: function(){ inp.focus(); }
+          };
+        },
+        text: function(x, y, width, height){
+          var ta = document.createElement('textarea');
+          ta.className = 'fld';
+          ta.style.cssText = 'font:12px "Courier New",monospace;resize:none;';
+          place(ta, x, y, Number(width) || 260, Number(height) || 100);
+          return {
+            __input: ta,
+            get: function(){ return ta.value; },
+            set: function(v){ ta.value = String(v == null ? '' : v); return ta.value; },
+            value: function(){ return ta.value; },
+            append: function(v){ ta.value += String(v == null ? '' : v); return ta.value; }
+          };
+        },
+        checkbox: function(text, x, y){
+          var lab = document.createElement('label');
+          lab.style.cssText = 'font:12px "MS Sans Serif",Tahoma,"宋体",sans-serif;white-space:nowrap;';
+          var inp = document.createElement('input');
+          inp.type = 'checkbox';
+          lab.appendChild(inp);
+          lab.appendChild(document.createTextNode(' ' + String(text == null ? '' : text)));
+          place(lab, x, y, null, 20);
+          return {
+            __input: inp,
+            get: function(){ return inp.checked; },
+            set: function(v){ inp.checked = !!v; return inp.checked; },
+            value: function(){ return inp.checked; }
+          };
+        },
+        close: function(){ closeWindow(rec); },
+        setTitle: function(t){ setWinTitle(rec, String(t == null ? '' : t)); api.title = String(t); return api; }
+      };
+      rec.onClose = function(){ opened = opened.filter(function(x){ return x !== rec; }); };
+      return api;
+    }
+    return {
+      window: win,
+      Tk: function(){ return win('Python GUI', 360, 240); },
+      msgbox: function(title, text){ msgBox(String(title || 'Python GUI'), String(text == null ? '' : text), 'info'); return 1; },
+      alert: function(text){ msgBox('Python GUI', String(text == null ? '' : text), 'info'); return 1; },
+      error: function(text){ msgBox('Python GUI', String(text == null ? '' : text), 'error'); return 1; },
+      mainloop: function(){ return 0; },
+      quit: function(){ opened.slice().forEach(function(r){ try{ closeWindow(r); }catch(e){} }); opened = []; return 0; }
+    };
+  }
+
   window.__runPyScript = function(name, content){
-    var h = hostWindow(name, 'Python 解释器', 660, 440);
-    var put = h.put;
-    put('Python 2.0 (Windows 98 模拟环境)');
-    put('基于 VK 内核的解释器 · 输入脚本直接执行');
-    put('');
+    var guiOnly = /\bgui\.(window|Tk|msgbox|alert|error)\b/i.test(String(content || '')) && !/\bprint\s*\(/i.test(String(content || ''));
+    var h = guiOnly ? null : hostWindow(name, 'Python 解释器', 660, 440);
+    var logBuf = [];
+    var put = h ? h.put : function(t){ logBuf.push(String(t == null ? '' : t)); };
+    if(h){
+      put('Python 2.0 (Windows 98 模拟环境)');
+      put('基于 VK 内核的解释器 · 输入脚本直接执行');
+      put('');
+    }
     var lines = String(content || '').replace(/\r\n?/g, '\n').split('\n');
     var tree = pyParse(lines, 0, 0);
     var env = pyMakeEnv(null);
     env.__name__ = '__main__';
+    env.gui = pyGuiApi();
+    env.GUI = env.gui;
     var state = { steps: 0, returned: false, stopped: false };
     try{
       VK.syscall('script.exec', { name: name, lang: 'python' });
@@ -531,22 +745,27 @@
       VK.log('script', 'Python 执行完毕 ' + name);
     }catch(e){
       if(e && Object.prototype.hasOwnProperty.call(e, '__pyReturn')) put('返回值：' + e.value);
-      else put('运行时错误：' + (e && e.message ? e.message : String(e)));
-      put('退出代码：1');
+      else {
+        var emsg = '运行时错误：' + (e && e.message ? e.message : String(e));
+        put(emsg); put('退出代码：1');
+        if(guiOnly) msgBox('Python 解释器', emsg, 'error');
+      }
     }
-    attachMenuBar(h.rec, [
-      { label: '文件', items: [
-        { label: '重新运行', action: function(){ closeWindow(h.rec); setTimeout(function(){ window.__runPyScript(name, content); }, 80); } },
-        { label: '关闭', action: function(){ closeWindow(h.rec); } }
-      ] },
-      { label: '帮助', items: [{ label: '关于 Python', action: function(){ msgBox('关于', 'Python 2.0 子集解释器\r\n支持 print、变量、if/elif/else、for、while、def、列表、range、len、str、int、float、sum、sorted。', 'info'); } }] }
-    ]);
-    return h.rec;
+    if(h){
+      attachMenuBar(h.rec, [
+        { label: '文件', items: [
+          { label: '重新运行', action: function(){ closeWindow(h.rec); setTimeout(function(){ window.__runPyScript(name, content); }, 80); } },
+          { label: '关闭', action: function(){ closeWindow(h.rec); } }
+        ] },
+        { label: '帮助', items: [{ label: '关于 Python', action: function(){ msgBox('关于', 'Python 2.0 子集解释器\r\n支持 print、变量、if/elif/else、for、while、def、列表、range、len、str、int、float、sum、sorted，以及 gui 模块。', 'info'); } }] }
+      ]);
+    }
+    return h ? h.rec : null;
   };
 
   /* ---------------- 六、内核监视器 ---------------- */
   window.openKernelMonitor = function(){
-    var rec = createWindow({ title: '内核监视器 - VK ' + VK.version, icon: 'sysinfo', w: 700, h: 470 });
+    var rec = createWindow({ title: '内核监视器 - VK ' + VK.version, icon: 'sysinfo', w: 820, h: 500 });
     var body = el('div', 'content');
     body.style.cssText = 'padding:3px;display:flex;flex-direction:column;gap:3px;';
     rec.body.appendChild(body);
@@ -560,7 +779,7 @@
     status.style.cssText = 'height:20px;font-size:12px;color:#000080;padding:1px 4px;';
     body.appendChild(status);
     var timer = null, tab = 'proc';
-    var tabDefs = [['proc','进程'],['mem','内存'],['sys','系统调用'],['dev','设备'],['log','内核日志']];
+    var tabDefs = [['proc','进程'],['mem','内存'],['sched','调度'],['irq','中断'],['sys','系统调用'],['obj','对象'],['dev','设备'],['log','内核日志']];
     var btns = [];
     function drawTabs(){
       tabs.innerHTML = '';
@@ -584,7 +803,7 @@
     }
     function draw(){
       var s = VK.snapshot();
-      status.textContent = '运行时间 ' + s.uptime + ' 秒 · 调度 ' + s.ticks + ' tick · 进程 ' + s.procs.length + ' · 内存 ' + (s.mem.used / 1024).toFixed(0) + ' KB / ' + (s.mem.total / 1024 / 1024) + ' MB';
+      status.textContent = '运行时间 ' + s.uptime + ' 秒 · 调度 ' + s.ticks + ' tick · 进程 ' + s.procs.length + ' · 切换 ' + s.sched.contextSwitches + ' · 内存 ' + (s.mem.used / 1024).toFixed(0) + ' KB / ' + (s.mem.total / 1024 / 1024) + ' MB';
       if(tab === 'proc'){
         var rows = s.procs.map(function(p){
           return [p.pid, p.name, p.state, p.cpu + ' tick', (p.pages * 4) + ' KB', p.threads, p.window ? '有' : '无'];
@@ -598,7 +817,25 @@
         page.innerHTML = '<div style="margin:8px 0">物理内存：' + (s.mem.used / 1024).toFixed(0) + ' KB / ' + (s.mem.total / 1024 / 1024) + ' MB</div>' +
           '<div style="height:18px;border:1px solid #808080;background:#e0e0e0"><div style="height:100%;width:' + pct + '%;background:#000080"></div></div>' +
           '<div style="margin-top:10px">已分配页：' + s.mem.pages + ' 页（4 KB/页）</div>' +
-          '<div style="margin-top:4px">空闲页：' + (s.mem.total / 4096 - s.mem.pages) + ' 页</div>';
+          '<div style="margin-top:4px">空闲页：' + (s.mem.total / 4096 - s.mem.pages) + ' 页</div>' +
+          '<div style="margin-top:4px">缺页次数：' + s.pageFaults + ' · TLB 条目：' + s.tlb.length + '</div>';
+      }else if(tab === 'sched'){
+        var rowsS = s.procs.map(function(p){
+          return [p.pid, p.name, p.priority, p.slice || 0, p.cpu + ' tick', p.state];
+        });
+        page.innerHTML = '<div style="margin:6px 0">调度器：优先级抢占 + 时间片轮转 · 时间片 ' + s.sched.quantum + ' tick · 当前 PID ' + (s.sched.current || '空闲') + ' · 上下文切换 ' + s.sched.contextSwitches + ' 次</div>' +
+          table(['PID','进程名','优先级','时间片','累计 CPU','状态'], rowsS);
+      }else if(tab === 'irq'){
+        var rowsI = s.irq.vectors.map(function(v){
+          return ['IRQ' + v.n, v.name, v.handler, v.count, (s.irq.mask & (1 << v.n)) ? '已屏蔽' : '开放'];
+        });
+        page.innerHTML = '<div style="margin:6px 0">中断控制器：' + s.irq.controller + ' · 屏蔽字 0x' + (s.irq.mask >>> 0).toString(16).toUpperCase() + '</div>' +
+          table(['中断','设备','处理程序','触发次数','状态'], rowsI);
+      }else if(tab === 'obj'){
+        page.innerHTML = '<div style="margin:6px 0">内核对象句柄：' + s.handles.length + ' 个（最近 40 个）</div>' +
+          table(['句柄','PID','类型','名称','打开时间'], s.handles.map(function(h){
+            return [h.handle, h.pid, h.type, h.name, new Date(h.opened).toLocaleTimeString('zh-CN')];
+          }));
       }else if(tab === 'sys'){
         var rows2 = [];
         Object.keys(s.syscounts).sort().forEach(function(k){ rows2.push([k, s.syscounts[k]]); });
