@@ -40,14 +40,14 @@
     },
     {
       "file": "win98-08-v7.js",
-      "bytes": 707351,
-      "lines": 11197
+      "bytes": 707800,
+      "lines": 11210
     },
     {
       "file": "win98-09-runtime.js",
-      "bytes": 29600,
-      "lines": 654
+      "bytes": 41378,
+      "lines": 885
     }
   ],
-  "totalBytes": 76554300.0
+  "totalBytes": 76566527.0
 }
