@@ -222775,7 +222775,7 @@ function sysFileContent(path){
 /* 首次开机：把校验和写进档案，作为"出厂值" */
 function seedSysChecks(){
   var checks = window.__sys.checks;
-  var ver = '2026-12-15-1';
+  var ver = '2026-12-17-2';
   if(window.__sys.checkVer !== ver){
     /* 系统文件版本升级：重建一次出厂基线，避免旧基线把正常文件误判为损坏 */
     SYSFILES.forEach(function(f){
@@ -222792,8 +222792,8 @@ function seedSysChecks(){
     if(c === null) return;                    /* 文件尚未铺好：不要写入静态默认值 */
     var actual = sysHash(f[0] + '|' + c.length);
     var cur = checks[f[0]];
-    /* 只在“没有基线”或“基线仍是静态默认值”时刷新，保留用户改坏后的真实差异 */
-    if(cur === undefined || cur === null || cur === f[2]) checks[f[0]] = actual;
+    /* 只在“没有基线”、基线格式不合格或“基线仍是静态默认值”时刷新，保留用户改坏后的真实差异 */
+    if(cur === undefined || cur === null || cur === f[2] || !/^[0-9A-F]{8}$/.test(String(cur))) checks[f[0]] = actual;
   });
   __saveSys();
 }
@@ -222878,16 +222878,23 @@ function showBSOD(faults){
     document.removeEventListener('keydown', go, true);
     document.removeEventListener('mousedown', go, true);
     document.removeEventListener('touchstart', go, true);
-    openWinRE();
+    /* 按下任意键：自动重启，但不再直接进系统，而是进黑底 DOS 启动菜单 */
+    if(window.__restartToMenu) window.__restartToMenu();
+    else location.reload();
   };
   setTimeout(function(){
     document.addEventListener('keydown', go, true);
     document.addEventListener('mousedown', go, true);
     document.addEventListener('touchstart', go, true);
   }, 900);
-  /* 连续失败 3 次后自动进入恢复环境 */
+  /* 连续失败 3 次后自动重启并进入 DOS 启动菜单 */
   if(window.__sys.bootFails >= 3){
-    setTimeout(function(){ if(b.style.display !== 'none'){ b.style.display = 'none'; openWinRE(); } }, 12000);
+    setTimeout(function(){
+      if(b.style.display !== 'none'){
+        b.style.display = 'none';
+        if(window.__restartToMenu) window.__restartToMenu(); else location.reload();
+      }
+    }, 12000);
   }
 }
 
@@ -222986,125 +222993,14 @@ function restoreSysFile(path){
   return true;
 }
 
-/* ---------- WinRE 恢复环境 ---------- */
+/* ---------- 启动选项：改为 DOS 启动菜单（第十一模块渲染） ---------- */
 function openWinRE(){
-  var old = document.getElementById('winre98');
-  if(old) old.remove();
-  var b = document.createElement('div');
-  b.id = 'winre98';
-  b.style.cssText = 'position:fixed;inset:0;background:#0a2b4a;color:#dbe9f5;z-index:190000;' +
-    'font-family:"宋体",SimSun,sans-serif;display:flex;flex-direction:column;overflow:auto;';
-  b.innerHTML =
-    '<div style="background:#123f68;padding:10px 22px;border-bottom:2px solid #2e6a9e;display:flex;align-items:center;gap:10px">' +
-      '<span style="font-size:18px;font-weight:bold;letter-spacing:1px">Windows 98 恢复控制台</span>' +
-      '<span style="margin-left:auto;font-size:12px;color:#9dc2dd">WinRE 4.10 · 修复模式</span>' +
-    '</div>' +
-    '<div style="padding:22px 26px;max-width:760px">' +
-      '<div style="font-size:13px;color:#9dc2dd;margin-bottom:14px">系统检测到启动故障。请选择修复方式，修复后需要重新启动。</div>' +
-      '<div id="winre-menu" style="display:flex;flex-direction:column;gap:8px"></div>' +
-      '<pre id="winre-log" style="margin-top:18px;background:#061a2e;border:1px solid #2e6a9e;padding:10px;' +
-        'font-family:\'Courier New\',monospace;font-size:13px;height:170px;overflow:auto;white-space:pre-wrap"></pre>' +
-    '</div>';
-  document.body.appendChild(b);
-
-  var menu = b.querySelector('#winre-menu');
-  var log = b.querySelector('#winre-log');
-  function say(t){ log.textContent += t + '\n'; log.scrollTop = log.scrollHeight; }
-  say('WinRE> 载入恢复环境…');
-  say('WinRE> 检测到 ' + (window.__sys.faults || []).length + ' 个系统文件异常');
-
-  function item(label, desc, fn){
-    var row = document.createElement('div');
-    row.style.cssText = 'display:flex;align-items:center;gap:12px;background:#123f68;border:1px solid #2e6a9e;padding:10px 14px;cursor:default;';
-    row.innerHTML = '<div style="width:22px;height:22px;background:#1c5a8c;border:1px solid #3d82b8;display:flex;align-items:center;justify-content:center;font-size:12px">›</div>' +
-      '<div><div style="font-size:14px">' + label + '</div><div style="font-size:12px;color:#9dc2dd">' + desc + '</div></div>';
-    row.onmouseenter = function(){ row.style.background = '#1c5a8c'; };
-    row.onmouseleave = function(){ row.style.background = '#123f68'; };
-    row.onclick = function(){ sndClick(); fn(); };
-    menu.appendChild(row);
-    return row;
-  }
-
-  item('启动修复（推荐）', '自动重建缺失的系统文件并重建校验和', function(){
-    say('WinRE> 开始启动修复…');
-    var fixed = 0;
-    (window.__sys.faults || []).forEach(function(f){
-      restoreSysFile(f.path);
-      fixed++;
-      say('WinRE> 已重建 ' + f.path);
-    });
-    SYSFILES.forEach(function(f){ if(!getNode(f[0])){ restoreSysFile(f[0]); fixed++; say('WinRE> 补充系统文件 ' + f[0]); } });
-    window.__sys.faults = [];
-    window.__sys.bootFails = 0;
-    saveSysState();
-    say('WinRE> 修复完成，共处理 ' + fixed + ' 个文件。请选择"重新启动"。');
-    sndDing();
+  /* WinRE 已移除：98 时代没有图形恢复环境，只有黑底启动菜单 */
+  if(window.__recoveryMenu) return window.__recoveryMenu();
+  msgBox('启动选项', '黑底启动菜单只在开机阶段可用。\r\n要重新启动并进入启动菜单吗？', 'quest', function(ok){
+    if(ok && window.__restartToMenu) window.__restartToMenu();
   });
-  item('系统文件检查器 sfc /scannow', '逐个比对系统文件校验和', function(){
-    say('WinRE> sfc /scannow');
-    var bad = 0;
-    SYSFILES.forEach(function(f){
-      var node = getNode(f[0]);
-      var c = node ? (sysFileContent(f[0]) || '') : '';
-      var h = sysHash(f[0] + '|' + c.length);
-      if(!node || (window.__sys.checks[f[0]] && h !== window.__sys.checks[f[0]])){
-        bad++;
-        restoreSysFile(f[0]);
-        say('WinRE> 修复 ' + f[0]);
-      }
-    });
-    say('WinRE> 扫描结束，修复 ' + bad + ' 项。');
-    window.__sys.faults = [];
-    window.__sys.bootFails = 0;
-    saveSysState();
-  });
-  item('命令提示符', '支持 sfc /scannow、chkdsk、fixboot、dir、exit 等命令', function(){
-    say('WinRE> 输入命令后回车。支持：sfc /scannow、chkdsk c:、fixboot、bootcfg、dir、exit');
-    var line = document.createElement('div');
-    line.style.cssText = 'display:flex;gap:6px;margin-top:8px;';
-    line.innerHTML = '<span style="color:#7fd4a0">X:\\></span>';
-    var inp = document.createElement('input');
-    inp.style.cssText = 'flex:1;background:#061a2e;border:none;color:#dbe9f5;font-family:"Courier New",monospace;font-size:13px;outline:none;';
-    line.appendChild(inp);
-    menu.appendChild(line);
-    inp.focus();
-    inp.addEventListener('keydown', function(e){
-      if(e.key !== 'Enter') return;
-      var cmd = inp.value.trim();
-      inp.value = '';
-      say('X:\\> ' + cmd);
-      var lc = cmd.toLowerCase();
-      if(lc === 'sfc /scannow'){ say('正在扫描…'); SYSFILES.forEach(function(f){ if(!getNode(f[0])) restoreSysFile(f[0]); }); window.__sys.faults = []; window.__sys.bootFails = 0; saveSysState(); say('系统文件检查完成，未发现完整性冲突。'); }
-      else if(lc.indexOf('chkdsk') === 0){ say('正在检查 C: 的文件系统…'); say('  文件系统类型：FAT32'); say('  已处理 12,288 个文件记录。'); say('  0 个损坏的文件。'); }
-      else if(lc === 'fixboot'){ say('正在重建引导扇区…完成。'); }
-      else if(lc === 'bootcfg'){ say('[boot loader]'); say('timeout=5'); say('default=multi(0)disk(0)rdisk(0)partition(1)\\WINDOWS'); }
-      else if(lc.indexOf('dir') === 0){ say(' 目录 X:\\'); say(' KERNEL32.DLL  SFC.EXE  WINRE.EXE  COMMAND.COM'); }
-      else if(lc === 'exit'){ say('退出命令提示符。'); }
-      else if(lc === 'help'){ say('可用命令：sfc /scannow、chkdsk c:、fixboot、bootcfg、dir、exit'); }
-      else if(lc) say('错误：无法识别的命令 "' + cmd + '"。输入 help 查看支持的命令。');
-      inp.focus();
-    });
-  });
-  item('系统还原', '回滚到最近一次还原点（开机时自动创建）', function(){
-    var pts = window.__sys.restore || [];
-    if(!pts.length){ say('WinRE> 没有可用还原点。'); return; }
-    var last = pts[pts.length - 1];
-    say('WinRE> 正在还原到还原点：' + new Date(last.t).toLocaleString('zh-CN'));
-    restoreSysFile('C:\\WINDOWS\\系统\\KERNEL32.DLL');
-    window.__sys.faults = [];
-    window.__sys.bootFails = 0;
-    saveSysState();
-    say('WinRE> 还原完成。');
-    sndDing();
-  });
-  item('重新启动', '退出恢复环境并重新启动系统', function(){
-    say('WinRE> 正在重新启动…');
-    b.remove();
-    window.location.reload();
-  });
-
-  __log('系统', '进入 WinRE 恢复环境');
-  return b;
+  return null;
 }
 
 function saveSysState(){
@@ -224605,6 +224501,7 @@ function ensureSysFolders(){
 var __v4BootDone = false;
 function __v4AfterBoot(){
   if(__v4BootDone) return;
+  if(window.__RECOVERY_BOOT) return;      /* 在 DOS 启动菜单/安装程序里不做常规开机校验 */
   __v4BootDone = true;
   try {
     ensureSysFolders();
