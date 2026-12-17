@@ -2,11 +2,12 @@
   "name": "Windows 98 模拟系统 · 模块化版",
   "entry": "index.html",
   "fullCopy": "Windows98_完整版.html",
+  "updated": "2026-12-17",
   "modules": [
     {
       "file": "win98-01-core.js",
-      "bytes": 373533,
-      "lines": 7362
+      "bytes": 373812,
+      "lines": 7370
     },
     {
       "file": "win98-02-shell.js",
@@ -15,8 +16,8 @@
     },
     {
       "file": "win98-03-apps.js",
-      "bytes": 7700960,
-      "lines": 204318
+      "bytes": 7695436,
+      "lines": 204219
     },
     {
       "file": "win98-04-sixth.js",
@@ -40,14 +41,25 @@
     },
     {
       "file": "win98-08-v7.js",
-      "bytes": 707800,
-      "lines": 11210
+      "bytes": 707951,
+      "lines": 11212
     },
     {
       "file": "win98-09-runtime.js",
       "bytes": 41378,
       "lines": 885
+    },
+    {
+      "file": "win98-10-pe.js",
+      "bytes": 47336,
+      "lines": 999
+    },
+    {
+      "file": "win98-11-recovery.js",
+      "bytes": 11656,
+      "lines": 277
     }
   ],
-  "totalBytes": 76566527.0
+  "totalBytes": 76620425,
+  "totalLines": 1949240
 }
