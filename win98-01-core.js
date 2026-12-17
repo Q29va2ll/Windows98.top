@@ -710,8 +710,13 @@ function playStartupWhenPossible(){
     sndStartup();
   }
 }
-setTimeout(function(){ bios.classList.add('on'); }, 180);
-setTimeout(function(){ bios.classList.remove('on'); splash.classList.add('on'); playStartupWhenPossible(); }, 1000);
+/* 引导恢复菜单：直接跳过开机画面，交给第十一模块的 DOS 启动菜单 */
+if(!window.__RECOVERY_BOOT){
+  setTimeout(function(){ bios.classList.add('on'); }, 180);
+  setTimeout(function(){ bios.classList.remove('on'); splash.classList.add('on'); playStartupWhenPossible(); }, 1000);
+} else {
+  bootEl.style.display = 'none';
+}
 
 function finishBoot(){
   if(bootDone) return;
@@ -726,8 +731,10 @@ function finishBoot(){
     openWelcome();
   }, 580);
 }
-setTimeout(finishBoot, 7800);
-bootEl.addEventListener('click', function(){ if(!bootDone && splash.classList.contains('on')) finishBoot(); });
+if(!window.__RECOVERY_BOOT){
+  setTimeout(finishBoot, 7800);
+  bootEl.addEventListener('click', function(){ if(!bootDone && splash.classList.contains('on')) finishBoot(); });
+}
 
 /* ==================================================================
    10. 关机
@@ -3461,6 +3468,7 @@ window.__T = {
 (function(){
   var bootEl = $('#boot');
   if(!bootEl) return;
+  if(window.__RECOVERY_BOOT){ bootEl.style.display = 'none'; return; }
 
   bootEl.innerHTML =
     '<div class="bios" id="bios2"></div>' +
